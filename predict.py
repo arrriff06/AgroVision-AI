@@ -3,7 +3,6 @@ import os
 
 # ============================================================
 # TENSORFLOW CPU CONFIGURATION
-# Set environment variables before importing TensorFlow.
 # ============================================================
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
@@ -20,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import tensorflow as tf
+import psutil
 
 from tensorflow.keras.applications.mobilenet_v2 import preprocess_input
 from tensorflow.keras.utils import load_img, img_to_array
@@ -48,6 +48,33 @@ CLASS_NAMES_PATH = ROOT / "dataset" / "splits" / "class_names.json"
 
 IMAGE_SIZE = (224, 224)
 TOP_K = 3
+
+
+# ============================================================
+# RESOURCE MONITORING
+# ============================================================
+
+def log_resource_usage(stage):
+
+    try:
+        process = psutil.Process(os.getpid())
+
+        memory_mb = (
+            process.memory_info().rss / (1024 * 1024)
+        )
+
+        cpu_percent = process.cpu_percent(interval=0.2)
+
+        logger.info(
+            "[RESOURCE] %s | PID: %s | Memory: %.2f MB | CPU: %.2f%%",
+            stage,
+            process.pid,
+            memory_mb,
+            cpu_percent
+        )
+
+    except Exception:
+        logger.exception("Resource monitoring failed at stage: %s", stage)
 
 
 # ============================================================
@@ -128,6 +155,8 @@ def load_model_and_classes():
     logger.info("Number of disease classes: %d", len(loaded_classes))
     logger.info("TensorFlow version: %s", tf.__version__)
 
+    log_resource_usage("After model loading")
+
     return loaded_model, loaded_classes
 
 
@@ -179,38 +208,33 @@ def preprocess_image(image_path):
 # ============================================================
 
 def predict_image(image_path):
-    """
-    Predict plant disease from an uploaded leaf image.
-
-    Returns:
-        predicted_class
-        confidence
-        top_predictions
-    """
 
     try:
 
         total_start = time.perf_counter()
 
         # ----------------------------------------------------
-        # IMAGE PREPROCESSING
+        # PREPROCESS IMAGE
         # ----------------------------------------------------
 
         image_array = preprocess_image(image_path)
 
         # ----------------------------------------------------
-        # TENSORFLOW MODEL INFERENCE
+        # BEFORE INFERENCE
         # ----------------------------------------------------
 
         logger.info("Starting TensorFlow CPU inference...")
 
-        logger.info(
-            "Input tensor: shape=%s, dtype=%s",
-            image_array.shape,
-            image_array.dtype
-        )
+        log_resource_usage("Before inference")
+
+        logger.info("Input tensor: shape=%s, dtype=%s",
+                    image_array.shape, image_array.dtype)
 
         inference_start = time.perf_counter()
+
+        # ----------------------------------------------------
+        # TENSORFLOW MODEL CALL
+        # ----------------------------------------------------
 
         logger.info("Entering TensorFlow model call...")
 
@@ -223,6 +247,8 @@ def predict_image(image_path):
             "TensorFlow model call returned in %.2f seconds.",
             time.perf_counter() - inference_start
         )
+
+        log_resource_usage("After model call")
 
         # ----------------------------------------------------
         # NUMPY CONVERSION
@@ -237,17 +263,15 @@ def predict_image(image_path):
             predictions.shape
         )
 
-        inference_duration = (
-            time.perf_counter() - inference_start
-        )
+        log_resource_usage("After NumPy conversion")
 
         logger.info(
             "TensorFlow inference completed in %.2f seconds.",
-            inference_duration
+            time.perf_counter() - inference_start
         )
 
         # ----------------------------------------------------
-        # OUTPUT VALIDATION
+        # VALIDATE OUTPUT
         # ----------------------------------------------------
 
         if predictions.ndim != 2:
@@ -273,7 +297,7 @@ def predict_image(image_path):
             )
 
         # ----------------------------------------------------
-        # PREDICTION RESULT
+        # RESULT
         # ----------------------------------------------------
 
         predicted_index = int(np.argmax(predictions))
@@ -303,7 +327,7 @@ def predict_image(image_path):
             })
 
         # ----------------------------------------------------
-        # COMPLETION LOGS
+        # COMPLETION
         # ----------------------------------------------------
 
         total_duration = time.perf_counter() - total_start
@@ -319,9 +343,7 @@ def predict_image(image_path):
             total_duration
         )
 
-        # ----------------------------------------------------
-        # RETURN RESULT
-        # ----------------------------------------------------
+        log_resource_usage("Prediction completed")
 
         return {
             "predicted_class": predicted_class,
