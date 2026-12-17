@@ -3,7 +3,7 @@ import os
 
 # ============================================================
 # TENSORFLOW CPU CONFIGURATION
-# Must be configured before importing TensorFlow.
+# Set environment variables before importing TensorFlow.
 # ============================================================
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
@@ -70,7 +70,7 @@ except RuntimeError as error:
 
 
 # ============================================================
-# LOAD MODEL
+# LOAD MODEL AND CLASS NAMES
 # ============================================================
 
 def load_model_and_classes():
@@ -104,9 +104,18 @@ def load_model_and_classes():
     if not isinstance(loaded_classes, list) or not loaded_classes:
         raise ValueError("Invalid class_names.json format.")
 
-    if loaded_model.output_shape[-1] != len(loaded_classes):
+    if not all(isinstance(name, str) for name in loaded_classes):
+        raise ValueError("Class names must contain strings only.")
+
+    output_shape = loaded_model.output_shape
+
+    if isinstance(output_shape, list):
+        raise ValueError("Multiple model outputs are not supported.")
+
+    if output_shape[-1] != len(loaded_classes):
         raise ValueError(
-            "Model output count does not match class names."
+            f"Model output classes ({output_shape[-1]}) "
+            f"do not match class names ({len(loaded_classes)})."
         )
 
     logger.info(
@@ -114,20 +123,10 @@ def load_model_and_classes():
         time.perf_counter() - start_time
     )
 
-    logger.info(
-        "Number of disease classes: %d",
-        len(loaded_classes)
-    )
-
-    logger.info(
-        "TensorFlow version: %s",
-        tf.__version__
-    )
-
-    logger.info(
-        "Available devices: %s",
-        tf.config.list_logical_devices()
-    )
+    logger.info("Model input shape: %s", loaded_model.input_shape)
+    logger.info("Model output shape: %s", output_shape)
+    logger.info("Number of disease classes: %d", len(loaded_classes))
+    logger.info("TensorFlow version: %s", tf.__version__)
 
     return loaded_model, loaded_classes
 
@@ -166,8 +165,10 @@ def preprocess_image(image_path):
     ).astype(np.float32)
 
     logger.info(
-        "Image preprocessing completed. Input shape: %s",
-        image_array.shape
+        "Image preprocessing completed. "
+        "Input shape: %s, dtype: %s",
+        image_array.shape,
+        image_array.dtype
     )
 
     return image_array
@@ -180,30 +181,61 @@ def preprocess_image(image_path):
 def predict_image(image_path):
     """
     Predict plant disease from an uploaded leaf image.
-    Returns predicted class, confidence and top 3 predictions.
+
+    Returns:
+        predicted_class
+        confidence
+        top_predictions
     """
 
     try:
 
-        # ---------------- PREPROCESSING ----------------
-
         total_start = time.perf_counter()
+
+        # ----------------------------------------------------
+        # IMAGE PREPROCESSING
+        # ----------------------------------------------------
 
         image_array = preprocess_image(image_path)
 
-        # ---------------- MODEL INFERENCE ----------------
+        # ----------------------------------------------------
+        # TENSORFLOW MODEL INFERENCE
+        # ----------------------------------------------------
 
         logger.info("Starting TensorFlow CPU inference...")
 
+        logger.info(
+            "Input tensor: shape=%s, dtype=%s",
+            image_array.shape,
+            image_array.dtype
+        )
+
         inference_start = time.perf_counter()
+
+        logger.info("Entering TensorFlow model call...")
 
         predictions = model(
             image_array,
             training=False
         )
 
-        # Convert TensorFlow tensor to NumPy
+        logger.info(
+            "TensorFlow model call returned in %.2f seconds.",
+            time.perf_counter() - inference_start
+        )
+
+        # ----------------------------------------------------
+        # NUMPY CONVERSION
+        # ----------------------------------------------------
+
+        logger.info("Converting TensorFlow output to NumPy...")
+
         predictions = np.asarray(predictions)
+
+        logger.info(
+            "NumPy conversion successful. Output shape: %s",
+            predictions.shape
+        )
 
         inference_duration = (
             time.perf_counter() - inference_start
@@ -214,11 +246,18 @@ def predict_image(image_path):
             inference_duration
         )
 
-        # ---------------- OUTPUT VALIDATION ----------------
+        # ----------------------------------------------------
+        # OUTPUT VALIDATION
+        # ----------------------------------------------------
 
         if predictions.ndim != 2:
             raise ValueError(
                 f"Unexpected prediction shape: {predictions.shape}"
+            )
+
+        if predictions.shape[0] != 1:
+            raise ValueError(
+                f"Expected batch size 1, got {predictions.shape[0]}"
             )
 
         predictions = predictions[0]
@@ -233,7 +272,9 @@ def predict_image(image_path):
                 "Model returned invalid prediction values."
             )
 
-        # ---------------- RESULT ----------------
+        # ----------------------------------------------------
+        # PREDICTION RESULT
+        # ----------------------------------------------------
 
         predicted_index = int(np.argmax(predictions))
 
@@ -243,7 +284,10 @@ def predict_image(image_path):
             predictions[predicted_index]
         ) * 100
 
-        # Top 3 predictions
+        # ----------------------------------------------------
+        # TOP 3 PREDICTIONS
+        # ----------------------------------------------------
+
         top_indices = np.argsort(predictions)[-TOP_K:][::-1]
 
         top_predictions = []
@@ -258,6 +302,10 @@ def predict_image(image_path):
                 )
             })
 
+        # ----------------------------------------------------
+        # COMPLETION LOGS
+        # ----------------------------------------------------
+
         total_duration = time.perf_counter() - total_start
 
         logger.info(
@@ -270,6 +318,10 @@ def predict_image(image_path):
             "Total prediction time: %.2f seconds.",
             total_duration
         )
+
+        # ----------------------------------------------------
+        # RETURN RESULT
+        # ----------------------------------------------------
 
         return {
             "predicted_class": predicted_class,
